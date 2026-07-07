@@ -7,10 +7,24 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This repo is **not a Unity source project** — it is the raw output of a Unity
 standalone (Windows) build for a small "click game" (Japanese: クリックゲーム),
 committed directly to git as binary artifacts. There is no `Assets/`,
-`ProjectSettings/`, or `Packages/` folder, and no `.cs`/`.unity`/`.meta` source
-files anywhere in the tree. `git log` shows the entire history is uploads of
-pre-built binaries ("First Commit", "Change2", "Change4", "Change5",
+`ProjectSettings/`, or `Packages/` folder, and no original `.unity`/`.meta`
+source files anywhere in the tree. `git log` shows the original history is
+uploads of pre-built binaries ("First Commit", "Change2", "Change4", "Change5",
 "README.md") rather than incremental source changes.
+
+Later additions on top of the build artifacts (documentation/recovered source,
+not part of the original build):
+
+- `docs/GAME_SPEC.md` — full game spec reconstructed by analyzing
+  `Assembly-CSharp.dll` and the built scene data (scene layout, inspector
+  values such as `timekeeper.totalTime = 15`).
+- `mobile-port/OriginalDecompiled/*.cs` — C# sources recovered by decompiling
+  `Assembly-CSharp.dll` (faithful to the build).
+- `mobile-port/MobileScripts/*.cs` — touch-input/mobile-adapted versions of
+  those scripts plus `mobile-port/README.md`, a Japanese guide for rebuilding
+  the game for Android/iOS in Unity.
+- `mobile-web/index.html` — a self-contained HTML5 remake of the game,
+  playable in a smartphone browser.
 
 Because of this, there is **no build system, package manager, linter, or test
 suite** in this repo, and none should be invented. Do not add `npm`/`dotnet`/
