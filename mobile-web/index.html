@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>クリックボール</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    background: #1a2230;
+    touch-action: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", sans-serif;
+  }
+  #game { display: block; width: 100%; height: 100%; }
+  .screen {
+    position: fixed; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 18px;
+  }
+  .hidden { display: none !important; }
+  h1 {
+    color: #eaf2ff; font-size: 2.2rem; margin-bottom: 24px;
+    text-shadow: 0 2px 8px rgba(0,0,0,.5);
+  }
+  button {
+    width: 220px; padding: 14px 0;
+    font-size: 1.1rem; font-family: inherit;
+    color: #eaf2ff; background: #31415e;
+    border: 2px solid #5a7bb0; border-radius: 10px;
+    cursor: pointer;
+  }
+  button:active { background: #24304a; }
+  #hud {
+    position: fixed; top: 0; left: 0; right: 0;
+    display: flex; justify-content: space-between;
+    padding: calc(10px + env(safe-area-inset-top)) 16px 0 16px;
+    color: #eaf2ff; font-size: 1.15rem;
+    text-shadow: 0 1px 4px rgba(0,0,0,.6);
+    pointer-events: none;
+  }
+  #finishBtn {
+    position: fixed;
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    left: 50%; transform: translateX(-50%);
+    width: 160px; padding: 10px 0;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud" class="hidden">
+  <span id="countText">クリック回数0</span>
+  <span id="timerText">スタート</span>
+</div>
+<button id="finishBtn" class="hidden">終了</button>
+
+<div id="startScreen" class="screen">
+  <h1>クリックボール</h1>
+  <button id="startBtn">はじめる</button>
+  <button id="quitBtn">おわり</button>
+</div>
+
+<script>
+"use strict";
+// Unity 製「クリックボール」(練習.exe)のスマホブラウザ用リメイク。
+// 仕様は docs/GAME_SPEC.md(Assembly-CSharp.dll とシーンデータの解析結果)に基づく:
+//   - タイトル画面: 「はじめる」→ ゲーム開始 / 「おわり」→ 終了 (GameSystem)
+//   - タップ位置に球を生成、落下して床でバウンド (CreateSphereScript + Rigidbody)
+//   - タップ回数を「クリック回数N」と表示 (CountClick)
+//   - 残り時間 15 秒をカウントダウン、0 で「終了」表示 (timekeeper, totalTime=15)
+//   - 時間切れ後もクリックカウント・球生成は継続し、「終了」ボタンでタイトルへ戻る (GameFinish)
+//   - 球が床に当たると床が赤くなる (CollisionEnterScript。元ビルドでは
+//     "Sphere(Clone)" と名前が一致せず発動しないバグがあったが、本版では意図どおり実装)
+//   - 球の生成時に効果音 (AudioSource kira2 相当を WebAudio で合成)
+
+const TOTAL_TIME = 15; // 秒 (GAME_SPEC.md: timekeeper.totalTime = 15.0)
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const hud = document.getElementById("hud");
+const countText = document.getElementById("countText");
+const timerText = document.getElementById("timerText");
+const startScreen = document.getElementById("startScreen");
+const finishBtn = document.getElementById("finishBtn");
+
+let W = 0, H = 0;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+const state = {
+  playing: false,
+  count: 0,
+  timeLeft: TOTAL_TIME,
+  spheres: [],
+  floorRed: false, // CollisionEnterScript: 一度球が当たると赤いまま
+};
+
+const GRAVITY = 2200; // px/s^2
+const FLOOR_H = () => Math.max(46, H * 0.08);
+
+const COLORS = [
+  ["#9fd0ff", "#3a7bd5"], ["#ffd39f", "#d58a3a"],
+  ["#b6ffb0", "#3ad55e"], ["#f0b0ff", "#a03ad5"],
+  ["#ff9fae", "#d53a55"], ["#fff59f", "#d5c23a"],
+];
+
+// 球生成時の効果音(kira2 相当のキラッという音を合成)
+let audioCtx = null;
+function playSpawnSound() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const t0 = audioCtx.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = 1200 + i * 600 + Math.random() * 200;
+      gain.gain.setValueAtTime(0.12, t0 + i * 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + i * 0.04 + 0.25);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0 + i * 0.04);
+      osc.stop(t0 + i * 0.04 + 0.3);
+    }
+  } catch (e) { /* 音が出せない環境では無音で続行 */ }
+}
+
+function spawnSphere(x, y) {
+  const r = Math.max(18, Math.min(W, H) * 0.045);
+  const c = COLORS[Math.floor(Math.random() * COLORS.length)];
+  state.spheres.push({ x, y, r, vy: 0, vx: (Math.random() - 0.5) * 120, colors: c });
+  playSpawnSound();
+}
+
+// CountClick + CreateSphereScript:
+// 元の仕様どおり、時間切れ後もカウント・生成は継続する
+canvas.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  if (!state.playing) return;
+  state.count += 1;
+  countText.textContent = "クリック回数" + state.count;
+  spawnSphere(e.clientX, e.clientY);
+}, { passive: false });
+
+// ゲームループ
+let lastT = 0;
+function frame(t) {
+  const dt = Math.min((t - lastT) / 1000, 0.05);
+  lastT = t;
+
+  if (state.playing) {
+    // timekeeper
+    state.timeLeft -= dt;
+    const seconds = Math.floor(state.timeLeft);
+    timerText.textContent = seconds <= 0 ? "終了" : "残り時間" + seconds;
+
+    // 球の物理 (Rigidbody 相当)
+    const floorY = H - FLOOR_H();
+    for (const s of state.spheres) {
+      s.vy += GRAVITY * dt;
+      s.y += s.vy * dt;
+      s.x += s.vx * dt;
+      if (s.x < s.r) { s.x = s.r; s.vx *= -0.7; }
+      if (s.x > W - s.r) { s.x = W - s.r; s.vx *= -0.7; }
+      if (s.y > floorY - s.r) {
+        s.y = floorY - s.r;
+        state.floorRed = true; // CollisionEnterScript
+        if (Math.abs(s.vy) > 120) {
+          s.vy *= -0.55;
+        } else {
+          s.vy = 0;
+        }
+        s.vx *= 0.98;
+      }
+    }
+  }
+
+  draw();
+  requestAnimationFrame(frame);
+}
+
+function draw() {
+  // 背景(空)
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, "#25314a");
+  sky.addColorStop(1, "#141b29");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // 床(球が当たると赤くなる)
+  const fh = FLOOR_H();
+  ctx.fillStyle = state.floorRed ? "#c03030" : "#465269";
+  ctx.fillRect(0, H - fh, W, fh);
+  ctx.fillStyle = "rgba(255,255,255,.08)";
+  ctx.fillRect(0, H - fh, W, 3);
+
+  // 球
+  for (const s of state.spheres) {
+    const g = ctx.createRadialGradient(
+      s.x - s.r * 0.35, s.y - s.r * 0.35, s.r * 0.1,
+      s.x, s.y, s.r);
+    g.addColorStop(0, s.colors[0]);
+    g.addColorStop(1, s.colors[1]);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+    // ハイライト(鏡面マテリアル風)
+    ctx.fillStyle = "rgba(255,255,255,.45)";
+    ctx.beginPath();
+    ctx.ellipse(s.x - s.r * 0.35, s.y - s.r * 0.45, s.r * 0.22, s.r * 0.14, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// GameSystem.GameStart 相当(「はじめる」)
+document.getElementById("startBtn").addEventListener("click", () => {
+  state.playing = true;
+  state.count = 0;
+  state.timeLeft = TOTAL_TIME;
+  state.spheres.length = 0;
+  state.floorRed = false;
+  countText.textContent = "クリック回数0";
+  timerText.textContent = "スタート";
+  startScreen.classList.add("hidden");
+  hud.classList.remove("hidden");
+  finishBtn.classList.remove("hidden");
+});
+
+// GameSystem.GameEnd 相当(「おわり」)。
+// ブラウザではアプリ終了ができないため、タブを閉じる試行のみ。
+document.getElementById("quitBtn").addEventListener("click", () => {
+  window.close();
+});
+
+// GameFinish.GameEnd 相当(ゲーム中の「終了」ボタン → タイトルへ戻る)
+finishBtn.addEventListener("click", () => {
+  state.playing = false;
+  hud.classList.add("hidden");
+  finishBtn.classList.add("hidden");
+  startScreen.classList.remove("hidden");
+});
+
+requestAnimationFrame((t) => { lastT = t; requestAnimationFrame(frame); });
+</script>
+</body>
+</html>
